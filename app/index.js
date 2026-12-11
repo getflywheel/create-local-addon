@@ -216,7 +216,7 @@ export default class LocalAddonGenerator extends Generator {
             this.log(error);
         }
         this.log(`\n❌ ${chalk.red('ERROR:')} ${message}`);
-        this.env.error(`create-local-addon error: ${raw}`);
+        throw new Error(`create-local-addon error: ${raw}`);
     }
 
     _formatDirectoryName(addonDirectoryName) {
@@ -310,12 +310,9 @@ export default class LocalAddonGenerator extends Generator {
 
         // ANALYTICS: prompt for permissions.
         if (this.insight.optOut === undefined) {
-            await new Promise((resolve, reject) => {
-                this.insight.askPermission(
-                    `May ${chalk.cyan('Local Add-on Creator')} anonymously report usage statistics to improve our tool over time? We will not collect any personal information about you or your add-on — only the way you use this tool.`,
-                    resolve
-                );
-            });
+            await this.insight.askPermission(
+                `May ${chalk.cyan('Local Add-on Creator')} anonymously report usage statistics to improve our tool over time? We will not collect any personal information about you or your add-on — only the way you use this tool.`
+            );
         }
 
         // ANALYTICS: report invocation with provided flags. Could give insight into if a certain default is always being overwritten or flag being used.
@@ -417,12 +414,18 @@ export default class LocalAddonGenerator extends Generator {
         try {
             // pull down and unpack boilerplate zip archive
             const boilerplate = await fetch(this.addonBoilerplate);
+            if (!boilerplate.ok) {
+                throw new Error(`Failed to fetch boilerplate archive: HTTP ${boilerplate.status}`);
+            }
             const archiveName = this.addonBoilerplateArchiveName;
             const newAddonDirectoryName = this.addonDirectoryName;
+            const extractionPath = path.join(this.targetDirectoryPath, newAddonDirectoryName);
             await new Promise(function(resolve, reject) {
                 boilerplate.body
+                    .on('error', reject)
                     .pipe(gunzip())
-                    .pipe(tar.extract(`./${newAddonDirectoryName}`, {
+                    .on('error', reject)
+                    .pipe(tar.extract(extractionPath, {
                         map: (originalHeader) => {
                             const header = { ...originalHeader };
                             const expression = new RegExp(`${archiveName}/`,);
@@ -500,8 +503,8 @@ export default class LocalAddonGenerator extends Generator {
 
             try {
                 const installer = 'npm'; // or 'yarn'
-                this.spawnCommandSync(installer, ['install', '--quiet']); // use ['install', '--silent', '--ignore-engines'] if using yarn
-                this.spawnCommandSync(installer, ['run', 'build']);
+                this.spawnCommandSync(`${installer} install --quiet`, { cwd: addonDirectoryPath }); // use `${installer} install --silent --ignore-engines` if using yarn
+                this.spawnCommandSync(`${installer} run build`, { cwd: addonDirectoryPath });
             } catch(error) {
                 this._warn(
                     'A problem occurred while installing dependencies and building your add-on. Your add-on was still set up successfully, but may not appear within the Local application until you build it yourself. See https://github.com/getflywheel/create-local-addon#buildingenabling-your-add-on-manually for more information.',
