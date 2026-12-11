@@ -37,23 +37,6 @@ function seedInsightOptOut(fakeHome) {
     }
 }
 
-function createFakeNpmBin(tempRoot) {
-    const binDir = path.join(tempRoot, 'bin');
-    const logPath = path.join(tempRoot, 'fake-npm.jsonl');
-    const npmStubPath = path.join(binDir, 'npm');
-    fs.ensureDirSync(binDir);
-
-    const script = [
-        `#!${process.execPath}`,
-        "import fs from 'node:fs';",
-        'const entry = JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) });',
-        "fs.appendFileSync(process.env.FAKE_NPM_LOG, entry + '\\n');"
-    ].join('\n');
-
-    fs.writeFileSync(npmStubPath, script, { mode: 0o755 });
-    return { binDir, logPath };
-}
-
 function readNpmLog(logPath) {
     if (!fs.existsSync(logPath)) {
         return [];
@@ -66,13 +49,20 @@ function readNpmLog(logPath) {
         .map((line) => JSON.parse(line));
 }
 
-function setupSandbox({ installLocal = true, installLocalBeta = false } = {}) {
+function setupSandbox({ installLocal = true, installLocalBeta = false, seedInsight = true } = {}) {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'create-local-addon-gen-'));
     const fakeHome = path.join(tempRoot, 'home');
     const workDir = path.join(tempRoot, 'work');
+    const npmCacheDir = path.join(tempRoot, 'npm-cache');
+    const npmConfigPath = path.join(tempRoot, '.npmrc');
+    const logPath = path.join(tempRoot, 'npm-events.jsonl');
     fs.ensureDirSync(fakeHome);
     fs.ensureDirSync(workDir);
-    seedInsightOptOut(fakeHome);
+    fs.ensureDirSync(npmCacheDir);
+    fs.writeFileSync(npmConfigPath, '');
+    if (seedInsight) {
+        seedInsightOptOut(fakeHome);
+    }
 
     const localDir = getLocalAppDir(fakeHome, 'Local');
     const localBetaDir = getLocalAppDir(fakeHome, 'Local Beta');
@@ -86,8 +76,6 @@ function setupSandbox({ installLocal = true, installLocalBeta = false } = {}) {
         fs.writeJsonSync(path.join(localBetaDir, 'enabled-addons.json'), {});
     }
 
-    const { binDir, logPath } = createFakeNpmBin(tempRoot);
-
     const env = {
         ...process.env,
         HOME: fakeHome,
@@ -98,8 +86,13 @@ function setupSandbox({ installLocal = true, installLocalBeta = false } = {}) {
         XDG_STATE_HOME: path.join(fakeHome, '.local', 'state'),
         APPDATA: path.join(fakeHome, 'AppData', 'Roaming'),
         LOCALAPPDATA: path.join(fakeHome, 'AppData', 'Local'),
-        PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}`,
-        FAKE_NPM_LOG: logPath
+        NPM_CONFIG_CACHE: npmCacheDir,
+        NPM_CONFIG_USERCONFIG: npmConfigPath,
+        NPM_CONFIG_OFFLINE: 'true',
+        NPM_CONFIG_AUDIT: 'false',
+        NPM_CONFIG_FUND: 'false',
+        NPM_CONFIG_UPDATE_NOTIFIER: 'false',
+        TEST_NPM_LOG: logPath
     };
 
     return {
@@ -193,7 +186,12 @@ before(async () => {
                 slug: 'local-addon-boilerplate',
                 productName: 'Local Add-on Boilerplate',
                 version: '1.0.0',
-                scripts: { build: 'echo built' }
+                scripts: {
+                    postinstall:
+                        "node -e \"if(process.env.TEST_NPM_LOG)require('fs').appendFileSync(process.env.TEST_NPM_LOG,JSON.stringify({event:'install',cwd:process.cwd(),loglevel:process.env.npm_config_loglevel})+String.fromCharCode(10))\"",
+                    build:
+                        "node -e \"if(process.env.TEST_NPM_LOG)require('fs').appendFileSync(process.env.TEST_NPM_LOG,JSON.stringify({event:'build',cwd:process.cwd()})+String.fromCharCode(10))\""
+                }
             },
             null,
             2
@@ -308,8 +306,12 @@ test('--place-directly extracts add-on directly into Local addons directory as a
         assert.equal(pkg.productName, 'Direct Addon');
 
         const npmCalls = readNpmLog(sandbox.logPath);
-        assert.equal(npmCalls.length, 2);
+        assert.equal(npmCalls.length, 2, `expected 2 npm calls, got ${JSON.stringify(npmCalls)}`);
+        assert.equal(npmCalls[0].event, 'install');
+        assert.equal(npmCalls[0].loglevel, 'warn');
         assert.equal(fs.realpathSync(npmCalls[0].cwd), fs.realpathSync(directPath));
+        assert.equal(npmCalls[1].event, 'build');
+        assert.equal(fs.realpathSync(npmCalls[1].cwd), fs.realpathSync(directPath));
         assert.deepEqual(fs.readJsonSync(path.join(sandbox.localDir, 'enabled-addons.json')), {
             'direct-addon': true
         });
@@ -372,9 +374,10 @@ test('enabled scaffolding runs npm install and build via spawnCommandSync and en
         const addonDir = path.join(sandbox.workDir, 'enabled-addon');
         const npmCalls = readNpmLog(sandbox.logPath);
         assert.equal(npmCalls.length, 2, `expected 2 npm calls, got ${JSON.stringify(npmCalls)}`);
-        assert.deepEqual(npmCalls[0].args, ['install', '--quiet']);
+        assert.equal(npmCalls[0].event, 'install');
+        assert.equal(npmCalls[0].loglevel, 'warn');
         assert.equal(fs.realpathSync(npmCalls[0].cwd), fs.realpathSync(addonDir));
-        assert.deepEqual(npmCalls[1].args, ['run', 'build']);
+        assert.equal(npmCalls[1].event, 'build');
         assert.equal(fs.realpathSync(npmCalls[1].cwd), fs.realpathSync(addonDir));
 
         assert.deepEqual(fs.readJsonSync(path.join(sandbox.localDir, 'enabled-addons.json')), {
@@ -541,6 +544,36 @@ test('interactive prompting collects product name, directory name, and re-prompt
         assert.equal(pkg.name, 'prompted-addon');
         assert.equal(pkg.slug, 'prompted-addon');
         assert.equal(pkg.productName, 'Prompted Addon');
+    } finally {
+        sandbox.cleanup();
+    }
+});
+
+test('non-TTY run without seeded Insight config completes without sending analytics', async () => {
+    const sandbox = setupSandbox({ seedInsight: false });
+    try {
+        const result = await runGenerator(['No Insight Addon', 'no-insight-addon', '--do-not-symlink'], {
+            cwd: sandbox.workDir,
+            env: { ...sandbox.env, CREATE_LOCAL_ADDON_BOILERPLATE_URL: `${baseUrl}/master.tar.gz` }
+        });
+
+        assert.equal(result.code, 0, `expected exit 0, got ${result.code}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+
+        const pkg = fs.readJsonSync(path.join(sandbox.workDir, 'no-insight-addon', 'package.json'));
+        assert.equal(pkg.name, 'no-insight-addon');
+
+        // Confirm Insight never opted the user in during a non-TTY run.
+        const configPaths = [
+            path.join(sandbox.fakeHome, 'Library', 'Preferences', 'create-local-addon-nodejs', 'insight-create-local-addon.json'),
+            path.join(sandbox.fakeHome, '.config', 'create-local-addon-nodejs', 'insight-create-local-addon.json'),
+            path.join(sandbox.fakeHome, 'AppData', 'Roaming', 'create-local-addon-nodejs', 'Config', 'insight-create-local-addon.json')
+        ];
+        for (const cfgPath of configPaths) {
+            if (fs.existsSync(cfgPath)) {
+                const cfg = fs.readJsonSync(cfgPath);
+                assert.notEqual(cfg.optOut, false, 'non-TTY run must never opt into analytics');
+            }
+        }
     } finally {
         sandbox.cleanup();
     }
