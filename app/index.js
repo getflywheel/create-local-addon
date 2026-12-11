@@ -141,11 +141,12 @@ export default class LocalAddonGenerator extends Generator {
      * @param {integer} eventValue
      */
     _report(eventAction, eventLabel, eventValue) {
-        if(eventAction === undefined) {
+        // Only transmit analytics when the user has explicitly opted in (optOut === false).
+        // In non-interactive / CI runs, insight.askPermission() returns early leaving optOut undefined.
+        if(eventAction === undefined || this.insight.optOut !== false) {
             return;
         }
 
-        // Automatically rejects event and does not track if user has opted out.
         this.insight.trackEvent({
             category: 'LocalAddonGenerator',
             action: eventAction,
