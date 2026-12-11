@@ -39,5 +39,8 @@
   },
   "bin": {
     "create-local-addon": "./index.js"
+  },
+  "overrides": {
+    "tar": "^8.1.7"
   }
 }
