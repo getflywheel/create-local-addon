@@ -5,7 +5,7 @@
   "description": "A generator for local add-ons.",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/*.test.js"
   },
   "files": [
     "app",
@@ -25,9 +25,11 @@
   "author": "Local Team <local-dev@getflywheel.com>",
   "license": "MIT",
   "dependencies": {
+    "chalk": "^5.6.2",
     "fs-extra": "^11.3.0",
     "gunzip-maybe": "^1.4.2",
     "insight": "^0.12.0",
+    "minimist": "^1.2.8",
     "node-fetch": "^3.3.2",
     "outdent": "^0.8.0",
     "tar-fs": "^3.0.8",
