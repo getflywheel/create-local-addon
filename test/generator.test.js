@@ -114,17 +114,36 @@ function setupSandbox({ installLocal = true, installLocalBeta = false } = {}) {
     };
 }
 
-function runGenerator(args, { cwd, env }) {
+function runGenerator(args, { cwd, env, promptResponses } = {}) {
     return new Promise((resolve, reject) => {
+        const hasPrompts = Array.isArray(promptResponses) && promptResponses.length > 0;
         const child = spawn(process.execPath, [CLI_PATH, ...args], {
             cwd,
             env,
-            stdio: ['ignore', 'pipe', 'pipe']
+            stdio: [hasPrompts ? 'pipe' : 'ignore', 'pipe', 'pipe']
         });
         let stdout = '';
         let stderr = '';
+        let nextPromptIdx = 0;
+
+        const maybeAnswerPrompt = () => {
+            const normalized = stdout
+                .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+                .replace(/\s+/g, ' ');
+            while (hasPrompts && nextPromptIdx < promptResponses.length) {
+                const { match, answer } = promptResponses[nextPromptIdx];
+                if (match.test(normalized)) {
+                    nextPromptIdx += 1;
+                    child.stdin.write(`${answer}\n`);
+                } else {
+                    break;
+                }
+            }
+        };
+
         child.stdout.on('data', (chunk) => {
             stdout += chunk.toString('utf8');
+            maybeAnswerPrompt();
         });
         child.stderr.on('data', (chunk) => {
             stderr += chunk.toString('utf8');
@@ -492,6 +511,36 @@ test('--verbose prints ASCII banner and verbose progress output without errors',
         assert.match(combined, /INFO:/);
         assert.match(combined, /DONE:/);
         assert.match(combined, /Checking on your existing Local installations/i);
+    } finally {
+        sandbox.cleanup();
+    }
+});
+
+test('interactive prompting collects product name, directory name, and re-prompts on collision via this.prompt()', async () => {
+    const sandbox = setupSandbox();
+    try {
+        // Pre-create a colliding directory so the while-loop re-prompt is also exercised.
+        fs.ensureDirSync(path.join(sandbox.workDir, 'taken-addon'));
+
+        const result = await runGenerator(['--do-not-symlink'], {
+            cwd: sandbox.workDir,
+            env: { ...sandbox.env, CREATE_LOCAL_ADDON_BOILERPLATE_URL: `${baseUrl}/master.tar.gz` },
+            promptResponses: [
+                { match: /What is the name of your addon\?/i, answer: 'Prompted Addon' },
+                { match: /What would you like to name this directory\?/i, answer: 'taken-addon' },
+                { match: /already exists\. Please choose another\./i, answer: 'prompted-addon' }
+            ]
+        });
+
+        assert.equal(result.code, 0, `expected exit 0, got ${result.code}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`);
+
+        const addonDir = path.join(sandbox.workDir, 'prompted-addon');
+        assert.equal(fs.existsSync(path.join(addonDir, 'package.json')), true);
+
+        const pkg = fs.readJsonSync(path.join(addonDir, 'package.json'));
+        assert.equal(pkg.name, 'prompted-addon');
+        assert.equal(pkg.slug, 'prompted-addon');
+        assert.equal(pkg.productName, 'Prompted Addon');
     } finally {
         sandbox.cleanup();
     }
