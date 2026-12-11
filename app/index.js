@@ -105,7 +105,7 @@ export default class LocalAddonGenerator extends Generator {
         this.existingTargetDirectoryContents = new Set();
         
         // boilerplate add-on information
-        this.addonBoilerplate = 'https://github.com/getflywheel/local-addon-boilerplate/archive/master.tar.gz';
+        this.addonBoilerplate = process.env.CREATE_LOCAL_ADDON_BOILERPLATE_URL || 'https://github.com/getflywheel/local-addon-boilerplate/archive/master.tar.gz';
         this.addonBoilerplateArchiveName = 'local-addon-boilerplate-master';
 
         // add-on public and internal names
