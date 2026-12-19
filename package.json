@@ -34,7 +34,7 @@
     "outdent": "^0.8.0",
     "tar-fs": "^3.0.8",
     "yarn": "^1.22.22",
-    "yeoman-environment": "^7.2.0",
+    "yeoman-environment": "^8.10.0",
     "yeoman-generator": "^10.2.1"
   },
   "bin": {
